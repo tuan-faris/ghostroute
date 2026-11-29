@@ -57,13 +57,13 @@ if has_package firewall4; then
  required_firewall=firewall4
  arch=aarch64_cortex-a53
  asset=luci-app-ghostroute_v1.ipk
- release_checksum=9ae5a8c34dea7e20a5079ac8094b0b84b9498a657430275ac9273c7ba62a97d5
+ release_checksum=2ee37470b3fc98e4e039d92a86c8636de7bcc6a9ffd8737601c3ccae5c1157fb
 else
  has_package firewall || fail 'Firewall3 or firewall4 is required.'
  required_firewall=firewall
  arch=aarch64_cortex-a55_neon-vfpv4
  asset=luci-app-ghostroute_v2.ipk
- release_checksum=8e23ce50a6dae3a86a44fe78c027d70e858027d333d0b197e42cce60d8545b44
+ release_checksum=4d867f4fea357b9f946a942fe3af7b260467b3c68a5c558451b4bc90346c2059
 fi
 printf '%s\n' "$architectures" | awk -v name="$arch" '$1=="arch" && $2==name {found=1} END{exit !found}' ||
  fail "The $required_firewall build needs opkg architecture $arch."
