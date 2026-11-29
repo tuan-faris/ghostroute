@@ -236,6 +236,7 @@ if [ -n "$current_version" ]; then
  if [ "$current_version" = "$version" ] && printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
   printf 'GhostRoute %s is already installed.\n' "$version"
   opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
+  opkg_wait --noaction install "$stage/package.ipk" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
   remove_strxwall
   exit 0
  fi
@@ -249,8 +250,9 @@ needed_kb=$((size + 4096))
 [ "$free_kb" -ge "$needed_kb" ] || fail "At least $needed_kb KiB of installation storage is required."
 printf '%s\n' 'Refreshing opkg package lists…'
 opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
+opkg_wait --noaction install "$stage/package.ipk" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
 remove_strxwall
-opkg_wait --noaction install "$stage/package.ipk" || fail 'Dependency check failed with the configured firmware feeds.'
+opkg_wait --noaction install "$stage/package.ipk" || fail 'Dependency check failed after STRXWall removal.'
 opkg_wait install "$stage/package.ipk" || fail 'Installation failed. Review the opkg output above.'
 status=$(opkg status luci-app-ghostroute) || fail 'Could not verify the installation.'
 [ "$(printf '%s\n' "$status" | sed -n 's/^Version: *//p')" = "$version" ] &&
