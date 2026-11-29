@@ -35,6 +35,7 @@ GhostRoute updater for OpenWrt / BusyBox ash
   sh update-ghostroute.sh --socks        Use local SOCKS only
 V1: aarch64_cortex-a53 with firewall4 and opkg
 V2: aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
+Install permanently removes legacy STRXWall packages and configuration.
 Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
 GitHub release v2.5.89 is verified with built-in SHA-256 checksums.
@@ -194,6 +195,38 @@ opkg_wait() {
  done
 }
 
+remove_strxwall() {
+ legacy_packages=$(printf '%s\n' "$installed" | awk '
+  $1 == "luci-app-strxwall" {base=$1; next}
+  $1 ~ /^(luci-app-strxwall-|luci-i18n-strxwall-|strxwall($|-))[a-z0-9+.-]*$/ {print $1}
+  END {if (base) print base}
+ ')
+ if [ -n "$legacy_packages" ]; then
+  printf '%s\n' 'Removing legacy STRXWall packages…'
+  # Package names above are restricted to safe characters and split on newlines.
+  opkg_wait --noaction remove $legacy_packages || fail 'STRXWall removal is blocked by a package dependency.'
+  opkg_wait remove $legacy_packages || fail 'STRXWall removal failed. Review the opkg output above.'
+  remaining=$(opkg list-installed) || fail 'Could not verify STRXWall removal.'
+  for package in $legacy_packages; do
+   if printf '%s\n' "$remaining" | awk -v name="$package" '$1==name {found=1} END{exit !found}'; then
+    fail "STRXWall package $package is still installed."
+   fi
+  done
+ fi
+ if [ -x /etc/init.d/strxwall ]; then
+  /etc/init.d/strxwall stop || fail 'Could not stop the remaining STRXWall service.'
+  /etc/init.d/strxwall disable || fail 'Could not disable the remaining STRXWall service.'
+ fi
+ rm -rf /etc/config/strxwall /etc/config/strxwall-* /etc/config/strxwall.* \
+  /etc/strxwall /etc/strxwall.* /etc/init.d/strxwall /etc/rc.d/[SK][0-9][0-9]strxwall \
+  /usr/libexec/strxwall /usr/libexec/strxwall-* /usr/lib/lua/strxwall \
+  /usr/lib/lua/luci/controller/strxwall.lua /usr/lib/lua/luci/view/strxwall \
+  /usr/share/doc/strxwall /usr/share/luci/menu.d/luci-app-strxwall*.json \
+  /usr/share/rpcd/acl.d/luci-app-strxwall*.json /www/luci-static/resources/strxwall \
+  /www/luci-static/resources/view/strxwall /var/run/strxwall /var/run/strxwall-* \
+  /tmp/strxwall /tmp/strxwall-* /tmp/strxwall.* || fail 'Could not delete remaining STRXWall files.'
+}
+
 current=$(opkg status luci-app-ghostroute) || fail 'Could not read package status.'
 current_version=$(printf '%s\n' "$current" | sed -n 's/^Version: *//p')
 if [ -n "$current_version" ]; then
@@ -202,6 +235,8 @@ if [ -n "$current_version" ]; then
  fi
  if [ "$current_version" = "$version" ] && printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
   printf 'GhostRoute %s is already installed.\n' "$version"
+  opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
+  remove_strxwall
   exit 0
  fi
 fi
@@ -214,6 +249,7 @@ needed_kb=$((size + 4096))
 [ "$free_kb" -ge "$needed_kb" ] || fail "At least $needed_kb KiB of installation storage is required."
 printf '%s\n' 'Refreshing opkg package lists…'
 opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
+remove_strxwall
 opkg_wait --noaction install "$stage/package.ipk" || fail 'Dependency check failed with the configured firmware feeds.'
 opkg_wait install "$stage/package.ipk" || fail 'Installation failed. Review the opkg output above.'
 status=$(opkg status luci-app-ghostroute) || fail 'Could not verify the installation.'
