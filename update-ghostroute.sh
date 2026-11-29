@@ -37,7 +37,8 @@ V1: aarch64_cortex-a53 with firewall4 and opkg
 V2: aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
 Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
-Set GHOSTROUTE_SHA256 to the trusted SHA-256 of the selected IPK.
+GitHub release v2.5.89 is verified with built-in SHA-256 checksums.
+For --local packages, set GHOSTROUTE_SHA256 to the trusted SHA-256.
 HELP
   exit 0;;
  *) fail 'Unknown option. Use --help.';;
@@ -55,11 +56,13 @@ if has_package firewall4; then
  required_firewall=firewall4
  arch=aarch64_cortex-a53
  asset=luci-app-ghostroute_v1.ipk
+ release_checksum=0a6e892b8275c29c34c6ba5e99a7ad3787c7b8f5b01c373dd7cfd5c0860d7cdc
 else
  has_package firewall || fail 'Firewall3 or firewall4 is required.'
  required_firewall=firewall
  arch=aarch64_cortex-a55_neon-vfpv4
  asset=luci-app-ghostroute_v2.ipk
+ release_checksum=624e09240bb087bd5dd59856d883de028a16af277a0d9b1a9822a836408f9735
 fi
 printf '%s\n' "$architectures" | awk -v name="$arch" '$1=="arch" && $2==name {found=1} END{exit !found}' ||
  fail "The $required_firewall build needs opkg architecture $arch."
@@ -75,7 +78,10 @@ fi
 printf 'GhostRoute updater\nFirmware: %s\nTarget: %s\nKernel: %s\nPackage architecture: %s\nFirewall: %s\nSelected: %s\n' \
  "${firmware:-unknown}" "${target:-unknown}" "$kernel_arch" "$arch" "$required_firewall" "$asset"
 [ "$mode" != check ] || exit 0
-checksum=${GHOSTROUTE_SHA256:-}
+checksum=$release_checksum
+if [ -n "$local_ipk" ]; then
+ checksum=${GHOSTROUTE_SHA256:-}
+fi
 case "$checksum" in
  ''|*[!0-9a-fA-F]*) fail 'Set GHOSTROUTE_SHA256 to the trusted SHA-256 of the selected IPK.';;
 esac
@@ -107,7 +113,7 @@ if [ "$mode" = install ]; then
  lock=/tmp/ghostroute-updater.lock
 fi
 stage=$(mktemp -d /tmp/ghostroute.XXXXXX) || fail 'Cannot create staging directory.'
-url="https://github.com/tuan-faris/ghostroute/releases/latest/download/$asset"
+url="https://github.com/tuan-faris/ghostroute/releases/download/v2.5.89/$asset"
 fetch() {
  if [ "$1" = socks ]; then
   set -- --noproxy '' --socks5-hostname 127.0.0.1:10879
