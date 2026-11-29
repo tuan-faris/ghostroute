@@ -56,7 +56,7 @@ if command -v apk >/dev/null 2>&1; then
  required_firewall=firewall4
  [ "$(apk --print-arch)" = "$arch" ] || fail "The V2 APK requires APK architecture $arch."
  apk info -e firewall4 >/dev/null 2>&1 || fail 'The V2 APK requires firewall4.'
- asset=luci-app-ghostroute_2.5.89-r105_aarch64_cortex-a53.apk
+ asset=luci-app-ghostroute_v2.apk
  release_checksum=4c9be77de01ba6c5bd66611fcfdece1d5a86c04046d4d59aba6fe7e4114caffd
 else
  command -v opkg >/dev/null 2>&1 || fail 'Neither apk nor opkg is available.'
