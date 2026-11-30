@@ -39,7 +39,7 @@ V2 legacy IPK: aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
 IPK installation permanently removes legacy STRXWall packages and configuration.
 Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
-GitHub release v2.5.89 is verified with built-in SHA-256 checksums.
+Release assets are verified with SHA-256. Alternate IPK names use the digest published by GitHub.
 For --local IPK packages, set GHOSTROUTE_SHA256 to the trusted SHA-256.
 --local accepts the verified V3 APK and the earlier V2 APK builds.
 HELP
@@ -129,29 +129,57 @@ if [ "$mode" = install ]; then
  lock=/tmp/ghostroute-updater.lock
 fi
 stage=$(mktemp -d /tmp/ghostroute.XXXXXX) || fail 'Cannot create staging directory.'
-url="https://github.com/tuan-faris/ghostroute/releases/download/v2.5.89/$asset"
+release_url=https://github.com/tuan-faris/ghostroute/releases/download/v2.5.89
+release_api=https://api.github.com/repos/tuan-faris/ghostroute/releases/tags/v2.5.89
 fetch() {
- if [ "$1" = socks ]; then
+ connection=$1; destination=$2; source_url=$3
+ if [ "$connection" = socks ]; then
   set -- --noproxy '' --socks5-hostname 127.0.0.1:10879
  else
   set -- --noproxy '*'
  fi
- curl -q "$@" --proto '=https' --proto-redir '=https' -fL \
+ curl -q "$@" --proto '=https' --proto-redir '=https' -fsSL \
   --connect-timeout 15 --max-time 180 --max-filesize 16777216 \
-  -o "$stage/package.$format" "$url"
+  -o "$destination" "$source_url"
+}
+download() {
+ case "$network" in
+  direct) fetch direct "$@";;
+  socks) fetch socks "$@";;
+  auto) fetch direct "$@" || fetch socks "$@";;
+ esac
+}
+select_ipk_asset() {
+ command -v jsonfilter >/dev/null 2>&1 || return 0
+ download "$stage/release.json" "$release_api" || return 0
+ if [ "$required_firewall" = firewall4 ]; then
+  names='luci-app-ghostroute_v1_2.5.89-108.ipk luci-app-ghostroute_v1.ipk luci-app-ghostroute_v1_2.5.89-107.ipk luci-app-ghostroute_v1_2.5.89-106.ipk'
+ else
+  names='luci-app-ghostroute_v2_2.6.0-legacy59.ipk luci-app-ghostroute_v2.ipk luci-app-ghostroute_v2_2.6.0-legacy58.ipk luci-app-ghostroute_v2_2.6.0-legacy57.ipk'
+ fi
+ for name in $names; do
+  digest=$(jsonfilter -i "$stage/release.json" -e "@.assets[@.name=\"$name\"].digest" 2>/dev/null) || continue
+  case "$digest" in sha256:*) candidate_checksum=${digest#sha256:};; *) continue;; esac
+  case "$candidate_checksum" in ''|*[!0-9a-f]*) continue;; esac
+  [ "${#candidate_checksum}" -eq 64 ] || continue
+  if [ "$name" = "$asset" ] && [ "$candidate_checksum" != "$release_checksum" ]; then
+   fail "Release checksum changed for $name."
+  fi
+  asset=$name
+  checksum=$candidate_checksum
+  printf 'Release asset: %s\n' "$asset"
+  return 0
+ done
+ return 0
 }
 if [ -n "$local_package" ]; then
  cp "$local_package" "$stage/package.$format" || fail 'Could not stage the local package.'
 else
-case "$network" in
- direct) fetch direct || fail 'Direct download failed.';;
- socks) fetch socks || fail 'SOCKS download failed.';;
- auto)
-  if ! fetch direct; then
-   printf '%s\n' 'Direct download failed. Trying local SOCKS…'
-   fetch socks || fail 'Direct and SOCKS downloads failed.'
-  fi;;
-esac
+ if [ "$format" = ipk ]; then
+  select_ipk_asset
+ fi
+ download "$stage/package.$format" "$release_url/$asset" ||
+  fail "Could not download $asset from GitHub release v2.5.89."
 fi
 actual=$(sha256sum "$stage/package.$format")
 # Match the local APK by its pinned digest, independent of its filename.
