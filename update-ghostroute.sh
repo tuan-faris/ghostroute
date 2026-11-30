@@ -41,6 +41,7 @@ Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
 GitHub release v2.5.89 is verified with built-in SHA-256 checksums.
 For --local IPK packages, set GHOSTROUTE_SHA256 to the trusted SHA-256.
+--local also accepts the verified V2 APK 2.5.89-r106 with Tailscale support.
 HELP
   exit 0;;
  *) fail 'Unknown option. Use --help.';;
@@ -56,7 +57,7 @@ if command -v apk >/dev/null 2>&1; then
  required_firewall=firewall4
  [ "$(apk --print-arch)" = "$arch" ] || fail "The V2 APK requires APK architecture $arch."
  apk info -e firewall4 >/dev/null 2>&1 || fail 'The V2 APK requires firewall4.'
- asset=luci-app-ghostroute_v2.apk
+ asset=luci-app-ghostroute_v2bk3.apk
  release_checksum=4c9be77de01ba6c5bd66611fcfdece1d5a86c04046d4d59aba6fe7e4114caffd
 else
  command -v opkg >/dev/null 2>&1 || fail 'Neither apk nor opkg is available.'
@@ -68,14 +69,14 @@ else
  if has_package firewall4; then
   required_firewall=firewall4
   arch=aarch64_cortex-a53
-  asset=luci-app-ghostroute_v1.ipk
-  release_checksum=2ee37470b3fc98e4e039d92a86c8636de7bcc6a9ffd8737601c3ccae5c1157fb
+  asset=luci-app-ghostroute_v1_2.5.89-106.ipk
+  release_checksum=e6d807c6360f105ae3c64485ac09fee6a8bf18c7f88da41873bc85dc924640c2
  else
   has_package firewall || fail 'Firewall3 or firewall4 is required.'
   required_firewall=firewall
   arch=aarch64_cortex-a55_neon-vfpv4
-  asset=luci-app-ghostroute_v2.ipk
-  release_checksum=4d867f4fea357b9f946a942fe3af7b260467b3c68a5c558451b4bc90346c2059
+  asset=luci-app-ghostroute_v2_2.6.0-legacy57.ipk
+  release_checksum=e5d4dccd5b99b4b7b0d19c9d150bc54c50298c92d6008271151d129ada1960dd
  fi
  printf '%s\n' "$architectures" | awk -v name="$arch" '$1=="arch" && $2==name {found=1} END{exit !found}' ||
   fail "The $required_firewall build needs opkg architecture $arch."
@@ -153,6 +154,12 @@ case "$network" in
 esac
 fi
 actual=$(sha256sum "$stage/package.$format")
+# Match the local APK by its pinned digest, independent of its filename.
+if [ "$format" = apk ] && [ -n "$local_package" ] &&
+ [ "${actual%% *}" = d0fc0d23c1184e4878a316474dda86dd7dc6633272efd811cf18b2b70a1acfcb ]; then
+ checksum=d0fc0d23c1184e4878a316474dda86dd7dc6633272efd811cf18b2b70a1acfcb
+ apk_version=2.5.89-r106
+fi
 [ "${actual%% *}" = "$checksum" ] || fail 'Package SHA-256 mismatch.'
 if [ "$format" = apk ]; then
  printf 'Verified GhostRoute V2 APK %s (%s).\n' "$apk_version" "$arch"
@@ -168,9 +175,13 @@ if [ "$format" = apk ]; then
   comparison=$(apk version -t "$current_version" "$apk_version") || fail 'Cannot compare APK package versions.'
   [ "$comparison" != '>' ] || fail "Installed version $current_version is newer than $apk_version."
  fi
- apk update || fail 'apk update failed. Check the configured firmware feeds.'
- apk add --simulate --allow-untrusted "$stage/package.apk" ||
-  fail 'APK dependency check failed. Review the apk output above.'
+ if apk add --simulate --no-network --no-cache --repositories-file /dev/null --allow-untrusted "$stage/package.apk"; then
+  printf '%s\n' 'APK dependencies are already available locally. Skipping apk update.'
+ else
+  apk update || printf '%s\n' 'APK feed refresh was incomplete. Checking available packages.' >&2
+  apk add --simulate --allow-untrusted "$stage/package.apk" ||
+   fail 'APK dependency check failed. Review the apk output above.'
+ fi
  apk add --allow-untrusted "$stage/package.apk" || fail 'APK installation failed.'
  current=$(apk list --installed luci-app-ghostroute) || fail 'Could not verify APK installation.'
  printf '%s\n' "$current" | awk -v name="luci-app-ghostroute-$apk_version" '$1==name {found=1} END{exit !found}' ||
@@ -234,6 +245,53 @@ opkg_wait() {
  done
 }
 
+ipk_dependencies_installed() {
+ # opkg list-installed supplies the installed version of each concrete package.
+ # Leave virtual providers and unrecognized expressions to opkg's resolver.
+ printf '%s\n' "$depends" | awk -F ',' '{
+  for (i=1; i<=NF; i++) if ($i ~ /[^[:space:]]/) print $i
+ }' > "$stage/dependencies" || return 1
+ while IFS= read -r dependency; do
+  alternatives=$(printf '%s\n' "$dependency" | tr '|' '\n')
+  matched=0
+  while IFS= read -r alternative; do
+   name=$(printf '%s\n' "$alternative" | sed -n 's/^[[:space:]]*\([a-zA-Z0-9][a-zA-Z0-9+._-]*\)[[:space:]]*\(([^)]*)\)\{0,1\}[[:space:]]*$/\1/p')
+   [ -n "$name" ] || continue
+   installed_version=$(printf '%s\n' "$installed" | awk -v name="$name" '$1==name && $2=="-" {print $3; exit}')
+   [ -n "$installed_version" ] || continue
+   case "$alternative" in
+    *'('*)
+     constraint=$(printf '%s\n' "$alternative" | sed 's/^[^(]*(//; s/)[[:space:]]*$//')
+     operator=$(printf '%s\n' "$constraint" | sed -n 's/^[[:space:]]*\([<>=][<>=]*\).*/\1/p')
+     required_version=$(printf '%s\n' "$constraint" | sed 's/^[[:space:]]*[<>=]*[[:space:]]*//; s/[[:space:]]*$//')
+     [ -n "$operator" ] && [ -n "$required_version" ] &&
+      opkg compare-versions "$installed_version" "$operator" "$required_version" || continue
+     ;;
+   esac
+   matched=1
+   break
+  done <<EOF
+$alternatives
+EOF
+  [ "$matched" = 1 ] || return 1
+ done < "$stage/dependencies"
+}
+
+prepare_ipk_dependencies() {
+ if ipk_dependencies_installed; then
+  printf '%s\n' 'IPK dependencies are already installed. Skipping opkg update.'
+ else
+  printf '%s\n' 'Refreshing opkg package lists…'
+  opkg_wait update || printf '%s\n' 'opkg feed refresh was incomplete. Checking available packages.' >&2
+ fi
+ opkg_wait --noaction install "$stage/package.ipk" ||
+  fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+ if ! ipk_dependencies_installed; then
+  opkg_wait --download-only install "$stage/package.ipk" ||
+   fail 'Could not download dependencies before STRXWall removal. Review the opkg output above.'
+ fi
+}
+
 remove_strxwall() {
  legacy_packages=$(printf '%s\n' "$installed" | awk '
   $1 == "luci-app-strxwall" {base=$1; next}
@@ -274,8 +332,7 @@ if [ -n "$current_version" ]; then
  fi
  if [ "$current_version" = "$version" ] && printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
   printf 'GhostRoute %s is already installed.\n' "$version"
-  opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
-  opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+  prepare_ipk_dependencies
   remove_strxwall
   exit 0
  fi
@@ -287,9 +344,7 @@ case "$size" in ''|*[!0-9]*) fail 'Invalid package installed size.';; esac
 free_kb=$(free_space "$storage") || fail 'Cannot determine installation storage.'
 needed_kb=$((size + 4096))
 [ "$free_kb" -ge "$needed_kb" ] || fail "At least $needed_kb KiB of installation storage is required."
-printf '%s\n' 'Refreshing opkg package lists…'
-opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
-opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+prepare_ipk_dependencies
 remove_strxwall
 opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed after STRXWall removal.'
 opkg_wait install "$stage/package.$format" || fail 'Installation failed. Review the opkg output above.'
