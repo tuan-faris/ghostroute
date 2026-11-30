@@ -168,9 +168,13 @@ if [ "$format" = apk ]; then
   comparison=$(apk version -t "$current_version" "$apk_version") || fail 'Cannot compare APK package versions.'
   [ "$comparison" != '>' ] || fail "Installed version $current_version is newer than $apk_version."
  fi
- apk update || fail 'apk update failed. Check the configured firmware feeds.'
- apk add --simulate --allow-untrusted "$stage/package.apk" ||
-  fail 'APK dependency check failed. Review the apk output above.'
+ if apk add --simulate --no-network --no-cache --repositories-file /dev/null --allow-untrusted "$stage/package.apk"; then
+  printf '%s\n' 'APK dependencies are already available locally. Skipping apk update.'
+ else
+  apk update || printf '%s\n' 'APK feed refresh was incomplete. Checking available packages.' >&2
+  apk add --simulate --allow-untrusted "$stage/package.apk" ||
+   fail 'APK dependency check failed. Review the apk output above.'
+ fi
  apk add --allow-untrusted "$stage/package.apk" || fail 'APK installation failed.'
  current=$(apk list --installed luci-app-ghostroute) || fail 'Could not verify APK installation.'
  printf '%s\n' "$current" | awk -v name="luci-app-ghostroute-$apk_version" '$1==name {found=1} END{exit !found}' ||
@@ -234,6 +238,53 @@ opkg_wait() {
  done
 }
 
+ipk_dependencies_installed() {
+ # opkg list-installed supplies the installed version of each concrete package.
+ # Leave virtual providers and unrecognized expressions to opkg's resolver.
+ printf '%s\n' "$depends" | awk -F ',' '{
+  for (i=1; i<=NF; i++) if ($i ~ /[^[:space:]]/) print $i
+ }' > "$stage/dependencies" || return 1
+ while IFS= read -r dependency; do
+  alternatives=$(printf '%s\n' "$dependency" | tr '|' '\n')
+  matched=0
+  while IFS= read -r alternative; do
+   name=$(printf '%s\n' "$alternative" | sed -n 's/^[[:space:]]*\([a-zA-Z0-9][a-zA-Z0-9+._-]*\)[[:space:]]*\(([^)]*)\)\{0,1\}[[:space:]]*$/\1/p')
+   [ -n "$name" ] || continue
+   installed_version=$(printf '%s\n' "$installed" | awk -v name="$name" '$1==name && $2=="-" {print $3; exit}')
+   [ -n "$installed_version" ] || continue
+   case "$alternative" in
+    *'('*)
+     constraint=$(printf '%s\n' "$alternative" | sed 's/^[^(]*(//; s/)[[:space:]]*$//')
+     operator=$(printf '%s\n' "$constraint" | sed -n 's/^[[:space:]]*\([<>=][<>=]*\).*/\1/p')
+     required_version=$(printf '%s\n' "$constraint" | sed 's/^[[:space:]]*[<>=]*[[:space:]]*//; s/[[:space:]]*$//')
+     [ -n "$operator" ] && [ -n "$required_version" ] &&
+      opkg compare-versions "$installed_version" "$operator" "$required_version" || continue
+     ;;
+   esac
+   matched=1
+   break
+  done <<EOF
+$alternatives
+EOF
+  [ "$matched" = 1 ] || return 1
+ done < "$stage/dependencies"
+}
+
+prepare_ipk_dependencies() {
+ if ipk_dependencies_installed; then
+  printf '%s\n' 'IPK dependencies are already installed. Skipping opkg update.'
+ else
+  printf '%s\n' 'Refreshing opkg package lists…'
+  opkg_wait update || printf '%s\n' 'opkg feed refresh was incomplete. Checking available packages.' >&2
+ fi
+ opkg_wait --noaction install "$stage/package.ipk" ||
+  fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+ if ! ipk_dependencies_installed; then
+  opkg_wait --download-only install "$stage/package.ipk" ||
+   fail 'Could not download dependencies before STRXWall removal. Review the opkg output above.'
+ fi
+}
+
 remove_strxwall() {
  legacy_packages=$(printf '%s\n' "$installed" | awk '
   $1 == "luci-app-strxwall" {base=$1; next}
@@ -274,8 +325,7 @@ if [ -n "$current_version" ]; then
  fi
  if [ "$current_version" = "$version" ] && printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
   printf 'GhostRoute %s is already installed.\n' "$version"
-  opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
-  opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+  prepare_ipk_dependencies
   remove_strxwall
   exit 0
  fi
@@ -287,9 +337,7 @@ case "$size" in ''|*[!0-9]*) fail 'Invalid package installed size.';; esac
 free_kb=$(free_space "$storage") || fail 'Cannot determine installation storage.'
 needed_kb=$((size + 4096))
 [ "$free_kb" -ge "$needed_kb" ] || fail "At least $needed_kb KiB of installation storage is required."
-printf '%s\n' 'Refreshing opkg package lists…'
-opkg_wait update || fail 'opkg update failed. Check the configured firmware feeds and network connection.'
-opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed before STRXWall removal. Review the opkg output above.'
+prepare_ipk_dependencies
 remove_strxwall
 opkg_wait --noaction install "$stage/package.$format" || fail 'Dependency check failed after STRXWall removal.'
 opkg_wait install "$stage/package.$format" || fail 'Installation failed. Review the opkg output above.'
