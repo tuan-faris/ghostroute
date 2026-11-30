@@ -34,14 +34,14 @@ GhostRoute updater for OpenWrt / BusyBox ash
   sh update-ghostroute.sh --direct       Use direct HTTPS only
   sh update-ghostroute.sh --socks        Use local SOCKS only
 V1: aarch64_cortex-a53 with firewall4 and opkg
-V2 APK: aarch64_cortex-a53 with firewall4 and apk
+V3 APK: aarch64_cortex-a53 with firewall4 and apk
 V2 legacy IPK: aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
 IPK installation permanently removes legacy STRXWall packages and configuration.
 Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
 GitHub release v2.5.89 is verified with built-in SHA-256 checksums.
 For --local IPK packages, set GHOSTROUTE_SHA256 to the trusted SHA-256.
---local also accepts the verified V2 APK 2.5.89-r106 with Tailscale support.
+--local accepts the verified V3 APK and the earlier V2 APK builds.
 HELP
   exit 0;;
  *) fail 'Unknown option. Use --help.';;
@@ -50,15 +50,15 @@ esac
 kernel_arch=$(uname -m)
 case "$kernel_arch" in aarch64|arm64) ;; *) fail 'These builds require an ARM64 kernel.';; esac
 format=ipk
-apk_version=2.5.89-r106
+apk_version=2.5.89-r107
 if command -v apk >/dev/null 2>&1; then
  format=apk
  arch=aarch64_cortex-a53
  required_firewall=firewall4
- [ "$(apk --print-arch)" = "$arch" ] || fail "The V2 APK requires APK architecture $arch."
- apk info -e firewall4 >/dev/null 2>&1 || fail 'The V2 APK requires firewall4.'
- asset=luci-app-ghostroute_v2.apk
- release_checksum=d0fc0d23c1184e4878a316474dda86dd7dc6633272efd811cf18b2b70a1acfcb
+ [ "$(apk --print-arch)" = "$arch" ] || fail "The V3 APK requires APK architecture $arch."
+ apk info -e firewall4 >/dev/null 2>&1 || fail 'The V3 APK requires firewall4.'
+ asset=luci-app-ghostroute_v3.apk
+ release_checksum=c6ef8a5e7b1354620cd0d100e8c4eed861e58c234942950e4095c3d42680d90c
 else
  command -v opkg >/dev/null 2>&1 || fail 'Neither apk nor opkg is available.'
  installed=$(opkg list-installed) || fail 'Cannot read installed packages.'
@@ -155,14 +155,21 @@ esac
 fi
 actual=$(sha256sum "$stage/package.$format")
 # Match the local APK by its pinned digest, independent of its filename.
-if [ "$format" = apk ] && [ -n "$local_package" ] &&
- [ "${actual%% *}" = 4c9be77de01ba6c5bd66611fcfdece1d5a86c04046d4d59aba6fe7e4114caffd ]; then
- checksum=4c9be77de01ba6c5bd66611fcfdece1d5a86c04046d4d59aba6fe7e4114caffd
- apk_version=2.5.89-r105
+if [ "$format" = apk ] && [ -n "$local_package" ]; then
+ case "${actual%% *}" in
+  d0fc0d23c1184e4878a316474dda86dd7dc6633272efd811cf18b2b70a1acfcb)
+   checksum=${actual%% *}
+   apk_version=2.5.89-r106;;
+  4c9be77de01ba6c5bd66611fcfdece1d5a86c04046d4d59aba6fe7e4114caffd)
+   checksum=${actual%% *}
+   apk_version=2.5.89-r105;;
+ esac
 fi
 [ "${actual%% *}" = "$checksum" ] || fail 'Package SHA-256 mismatch.'
 if [ "$format" = apk ]; then
- printf 'Verified GhostRoute V2 APK %s (%s).\n' "$apk_version" "$arch"
+ apk_build=V3
+ [ "$apk_version" = 2.5.89-r107 ] || apk_build=V2
+ printf 'Verified GhostRoute %s APK %s (%s).\n' "$apk_build" "$apk_version" "$arch"
  if [ "$mode" = download ]; then
   case "$output" in *.apk) ;; *) fail 'Use a .apk output path for this router.';; esac
   (set -C; cat "$stage/package.apk" > "$output") || fail 'Could not write output file.'
