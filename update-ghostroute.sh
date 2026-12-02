@@ -35,7 +35,7 @@ GhostRoute updater for OpenWrt / BusyBox ash
   sh update-ghostroute.sh --socks        Use local SOCKS only
 V1: aarch64_cortex-a53 with firewall4 and opkg
 V3 APK: aarch64_cortex-a53 with firewall4 and apk
-V2 legacy IPK: aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
+V2 legacy IPK: aarch64_cortex-a53 or aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
 IPK installation permanently removes legacy STRXWall packages and configuration.
 Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
@@ -66,19 +66,27 @@ else
  has_package() {
   printf '%s\n' "$installed" | awk -v name="$1" '$1==name {found=1} END{exit !found}'
  }
+ has_arch() {
+  printf '%s\n' "$architectures" | awk -v name="$1" '$1=="arch" && $2==name {found=1} END{exit !found}'
+ }
  if has_package firewall4; then
   required_firewall=firewall4
   arch=aarch64_cortex-a53
   asset=luci-app-ghostroute_v1.ipk
-  release_checksum=8614ab6f916f3e6bb97b1868d87869099e97b8474e551eb447a94681b1a123aa
+  release_checksum=8a66ccc47b79b1c4f06f6a28a9c9b7e9ad14141ceaf3fb5674d0c00c5660cd95
  else
   has_package firewall || fail 'Firewall3 or firewall4 is required.'
   required_firewall=firewall
   arch=aarch64_cortex-a55_neon-vfpv4
   asset=luci-app-ghostroute_v2.ipk
   release_checksum=1d9e56b52f0b4561602e58ca7213866b2614acab52786d78b3d7d4511ff90db2
+  if ! has_arch "$arch" && has_arch aarch64_cortex-a53; then
+   arch=aarch64_cortex-a53
+   asset=luci-app-ghostroute_v2_aarch64_cortex-a53.ipk
+   release_checksum=a4e4642d9f762fd66943893fd9b76391894ccb7db20b308c8ce5183d8c88905d
+  fi
  fi
- printf '%s\n' "$architectures" | awk -v name="$arch" '$1=="arch" && $2==name {found=1} END{exit !found}' ||
+ has_arch "$arch" ||
   fail "The $required_firewall build needs opkg architecture $arch."
 fi
 if [ -n "$local_package" ]; then
