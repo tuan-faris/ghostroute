@@ -37,7 +37,9 @@ V1: aarch64_cortex-a53 with firewall4 and opkg
 V3 APK: aarch64_cortex-a53 with firewall4 and apk
 V2 legacy IPK: aarch64_cortex-a53 or aarch64_cortex-a55_neon-vfpv4 with firewall3 and opkg
 IPK installation permanently removes legacy STRXWall packages and configuration.
-Downloads try direct HTTPS then SOCKS at 127.0.0.1:10879.
+Auto prefers SOCKS when GhostRoute listens on 127.0.0.1:10879, otherwise direct.
+Up to three rounds, resuming partial downloads within this run.
+Normal installs skip a matching installed version before downloading.
 Set GHOSTROUTE_DOWNLOAD_MODE to auto, direct or socks.
 GitHub release v2.5.89 assets are verified with built-in SHA-256 checksums.
 For --local IPK packages, set GHOSTROUTE_SHA256 to the trusted SHA-256.
@@ -72,6 +74,7 @@ else
  if has_package firewall4; then
   required_firewall=firewall4
   arch=aarch64_cortex-a53
+  target_version=2.5.89-117
   asset=luci-app-ghostroute_v1.ipk
   release_checksum=6c64d3219844a3a6cc57f16aee0ff9b3d852fac91a9c483e238ff3666d7cae5c
  else
@@ -79,11 +82,13 @@ else
   required_firewall=firewall
   if has_arch aarch64_cortex-a53; then
    arch=aarch64_cortex-a53
+   target_version=2.6.0-legacy62
    asset=luci-app-ghostroute_v2.ipk
    release_checksum=7b56148b11435b59e20f8189b5d25efd6d3db3f3002748a12bf10569c62079a9
   else
    # The current V2 release is A53. Retain the previous verified A55 asset.
    arch=aarch64_cortex-a55_neon-vfpv4
+   target_version=2.6.0-legacy60
    asset=luci-app-ghostroute_v2bk5.ipk
    release_checksum=1d9e56b52f0b4561602e58ca7213866b2614acab52786d78b3d7d4511ff90db2
   fi
@@ -104,6 +109,27 @@ fi
 printf 'GhostRoute updater\nFirmware: %s\nTarget: %s\nKernel: %s\nPackage architecture: %s\nFirewall: %s\nSelected: %s\n' \
  "${firmware:-unknown}" "${target:-unknown}" "$kernel_arch" "$arch" "$required_firewall" "$asset"
 [ "$mode" != check ] || exit 0
+if [ "$mode" = install ] && [ -z "$local_package" ]; then
+ if [ "$format" = ipk ]; then
+  current=$(opkg status luci-app-ghostroute) || fail 'Could not read package status.'
+  current_version=$(printf '%s\n' "$current" | sed -n 's/^Version: *//p')
+  if printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
+   if [ "$current_version" = "$target_version" ]; then
+    printf 'GhostRoute %s is already up to date.\n' "$target_version"
+    exit 0
+   fi
+   if [ -n "$current_version" ] && opkg compare-versions "$current_version" '>' "$target_version"; then
+    fail "Installed version $current_version is newer than $target_version."
+   fi
+  fi
+ else
+  current=$(apk list --installed luci-app-ghostroute) || fail 'Could not read APK package status.'
+  if printf '%s\n' "$current" | awk -v name="luci-app-ghostroute-$apk_version" '$1==name {found=1} END{exit !found}'; then
+   printf 'GhostRoute %s is already up to date.\n' "$apk_version"
+   exit 0
+  fi
+ fi
+fi
 checksum=$release_checksum
 if [ -n "$local_package" ] && [ "$format" = ipk ]; then
  checksum=${GHOSTROUTE_SHA256:-}
@@ -152,16 +178,44 @@ fetch() {
  else
   set -- --noproxy '*'
  fi
+ if [ "$round" -gt 1 ]; then set -- "$@" --http1.1; fi
+ if [ -s "$destination" ]; then
+  printf 'Resuming partial download via %s...\n' "$connection"
+  set -- "$@" -C -
+ fi
  curl -q "$@" --proto '=https' --proto-redir '=https' -fsSL \
   --connect-timeout 15 --max-time 180 --max-filesize 41943040 \
   -o "$destination" "$source_url"
 }
 download() {
- case "$network" in
-  direct) fetch direct "$@";;
-  socks) fetch socks "$@";;
-  auto) fetch direct "$@" || fetch socks "$@";;
- esac
+ routes=$network
+ if [ "$network" = auto ]; then
+  routes='direct socks'
+  if [ -x /usr/libexec/ghostroute-listening ] && /usr/libexec/ghostroute-listening 2A7F 2>/dev/null; then
+   routes='socks direct'
+  fi
+ fi
+ for round in 1 2 3; do
+  if [ "$round" -gt 1 ]; then sleep 2; fi
+  for route in $routes; do
+   printf 'Download round %s/3 via %s...\n' "$round" "$route"
+   rc=0
+   fetch "$route" "$1" "$2" || rc=$?
+   # A complete file may be present even if the connection closed late.
+   if [ -s "$1" ]; then
+    received=$(sha256sum "$1") || return 1
+    if [ "${received%% *}" = "$checksum" ]; then return 0; fi
+   fi
+   case "$rc" in
+    0|22|33|36)
+     # Invalid complete file, HTTP error or unsupported byte ranges.
+     printf '%s\n' 'Restarting download from byte zero.' >&2
+     : > "$1" || return 1;;
+    23|63) return 1;;
+   esac
+  done
+ done
+ return 1
 }
 if [ -n "$local_package" ]; then
  cp "$local_package" "$stage/package.$format" || fail 'Could not stage the local package.'
@@ -225,6 +279,9 @@ field() { sed -n "s/^$1: *//p" "$stage/control"; }
 [ "$(field Package)" = luci-app-ghostroute ] || fail 'Unexpected package name.'
 [ "$(field Architecture)" = "$arch" ] || fail 'Downloaded package architecture does not match this router.'
 version=$(field Version)
+if [ -z "$local_package" ]; then
+ [ "$version" = "$target_version" ] || fail "Expected $target_version, received $version."
+fi
 case "$version" in ''|*[!a-zA-Z0-9.+:~_-]*) fail 'Invalid package version.';; esac
 depends=$(field Depends)
 printf '%s\n' "$depends" | tr ',' '\n' | awk -v p="$required_firewall" '$1==p {ok=1} END {exit !ok}' || fail 'Downloaded package is for a different firewall backend.'
@@ -355,8 +412,6 @@ if [ -n "$current_version" ]; then
  fi
  if [ "$current_version" = "$version" ] && printf '%s\n' "$current" | grep -q '^Status: .* installed$'; then
   printf 'GhostRoute %s is already installed.\n' "$version"
-  prepare_ipk_dependencies
-  remove_strxwall
   exit 0
  fi
 fi
