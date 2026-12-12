@@ -73,17 +73,19 @@ else
   required_firewall=firewall4
   arch=aarch64_cortex-a53
   asset=luci-app-ghostroute_v1.ipk
-  release_checksum=8a66ccc47b79b1c4f06f6a28a9c9b7e9ad14141ceaf3fb5674d0c00c5660cd95
+  release_checksum=6c64d3219844a3a6cc57f16aee0ff9b3d852fac91a9c483e238ff3666d7cae5c
  else
   has_package firewall || fail 'Firewall3 or firewall4 is required.'
   required_firewall=firewall
-  arch=aarch64_cortex-a55_neon-vfpv4
-  asset=luci-app-ghostroute_v2.ipk
-  release_checksum=1d9e56b52f0b4561602e58ca7213866b2614acab52786d78b3d7d4511ff90db2
-  if ! has_arch "$arch" && has_arch aarch64_cortex-a53; then
+  if has_arch aarch64_cortex-a53; then
    arch=aarch64_cortex-a53
-   asset=luci-app-ghostroute_v2_aarch64_cortex-a53.ipk
-   release_checksum=a4e4642d9f762fd66943893fd9b76391894ccb7db20b308c8ce5183d8c88905d
+   asset=luci-app-ghostroute_v2.ipk
+   release_checksum=7b56148b11435b59e20f8189b5d25efd6d3db3f3002748a12bf10569c62079a9
+  else
+   # The current V2 release is A53. Retain the previous verified A55 asset.
+   arch=aarch64_cortex-a55_neon-vfpv4
+   asset=luci-app-ghostroute_v2bk5.ipk
+   release_checksum=1d9e56b52f0b4561602e58ca7213866b2614acab52786d78b3d7d4511ff90db2
   fi
  fi
  has_arch "$arch" ||
@@ -122,7 +124,12 @@ free_space() {
  df -Pk "$1" | awk 'NR==2 && $4~/^[0-9]+$/ {print $4; found=1} END {exit !found}'
 }
 tmp_free=$(free_space /tmp) || fail 'Cannot determine free space in /tmp.'
-[ "$tmp_free" -ge 24576 ] || fail 'At least 24 MiB free in /tmp is required.'
+tmp_min=24576
+case "$asset" in
+ luci-app-ghostroute_v1.ipk) tmp_min=36864;;
+ luci-app-ghostroute_v2.ipk) tmp_min=26624;;
+esac
+[ "$tmp_free" -ge "$tmp_min" ] || fail "At least $tmp_min KiB free in /tmp is required."
 stage=
 lock=
 cleanup() {
@@ -146,7 +153,7 @@ fetch() {
   set -- --noproxy '*'
  fi
  curl -q "$@" --proto '=https' --proto-redir '=https' -fsSL \
-  --connect-timeout 15 --max-time 180 --max-filesize 16777216 \
+  --connect-timeout 15 --max-time 180 --max-filesize 41943040 \
   -o "$destination" "$source_url"
 }
 download() {
@@ -358,6 +365,11 @@ storage=/
 size=$(field Installed-Size)
 case "$size" in ''|*[!0-9]*) fail 'Invalid package installed size.';; esac
 free_kb=$(free_space "$storage") || fail 'Cannot determine installation storage.'
+# These exact releases store Installed-Size in bytes. Older IPKs use KiB.
+case "${actual%% *}" in
+ 6c64d3219844a3a6cc57f16aee0ff9b3d852fac91a9c483e238ff3666d7cae5c|7b56148b11435b59e20f8189b5d25efd6d3db3f3002748a12bf10569c62079a9)
+  size=$(((size + 1023) / 1024));;
+esac
 needed_kb=$((size + 4096))
 [ "$free_kb" -ge "$needed_kb" ] || fail "At least $needed_kb KiB of installation storage is required."
 prepare_ipk_dependencies
